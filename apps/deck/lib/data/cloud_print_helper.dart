@@ -204,8 +204,18 @@ class CloudPrintHelper {
   AppSettings settings = const AppSettings();
 
   /// 当前生效的 helper 地址（远程配置优先）。
-  Future<HelperEndpoint?> endpoint() async =>
-      HelperEndpoint.fromSettings(settings) ?? await HelperEndpoint.load();
+  ///
+  /// 例外：helper.json 由 helper 自己写，token 永远是最新的。设置里那份会过期
+  /// （helper 重装/换 token 后对不上），表现是 401「bad or missing
+  /// X-Deck-Token」，换盘/暂停全哑。所以地址相同时以 helper.json 为准。
+  Future<HelperEndpoint?> endpoint() async {
+    final cfg = HelperEndpoint.fromSettings(settings);
+    if (cfg == null) return HelperEndpoint.load();
+    final local = await HelperEndpoint.load();
+    String norm(String u) => u.trim().replaceAll(RegExp(r'/+$'), '');
+    if (local != null && norm(local.url) == norm(cfg.url)) return local;
+    return cfg;
+  }
 
   /// 设置页「测试连接」：不碰 settings，直接试给定地址。
   Future<Map<String, dynamic>> probe(String url, String token) async {
