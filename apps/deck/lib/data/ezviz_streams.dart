@@ -51,6 +51,11 @@ class EzvizStreamCache {
   /// 一头撞在平台额度上的错误码: 换协议/重试都没用, 只能等额度恢复或换源。
   static const _fatalCodes = {'60019', '9048', '9049'};
 
+  /// 解析失败后的冷却: 网页端的画面挂载每次重连都会重新问一次, 平台接口
+  /// 频率才 20 次/分钟 —— 失败的串号在冷却期内直接回上次的结果, 不重打。
+  static const _failCooldown = Duration(seconds: 60);
+  final _failures = <String, ({Object error, DateTime at})>{};
+
   /// The current address for [serial], or null when there is none or it
   /// has aged past [ttl] (the platform expires it shortly after; handing
   /// out a dead address just burns the consumer's retry budget).
@@ -71,6 +76,7 @@ class EzvizStreamCache {
     if (!force && e != null && _now().difference(e.fetchedAt) < ttl) {
       return Future.value(e.url);
     }
+    if (!force && _coolingDown(serial)) return Future.value(null);
     if (force) {
       final last = _lastForceFetch[serial];
       if (last != null && _now().difference(last) < _forceMinInterval) {
@@ -86,6 +92,17 @@ class EzvizStreamCache {
     });
   }
 
+  /// 冷却期内的失败结果 (null = 没有, 可以真去解析)。
+  bool _coolingDown(String serial) {
+    final f = _failures[serial];
+    if (f == null) return false;
+    if (_now().difference(f.at) >= _failCooldown) {
+      _failures.remove(serial);
+      return false;
+    }
+    return true;
+  }
+
   /// Single-flight resolution shared by [fetch] and [fetchOrThrow].
   /// 注意这里不能用 `_pending[serial] ??= ...whenComplete(() => _pending.remove(...))`:
   /// map 的值就是 Future 本身, 箭头闭包会把 remove 返回的**那条 Future**交给
@@ -96,9 +113,17 @@ class EzvizStreamCache {
   Future<String?> _flight(String serial) {
     final existing = _pending[serial];
     if (existing != null) return existing;
-    final Future<String?> f = _resolve(serial).whenComplete(() {
-      _pending.remove(serial);
-    });
+    final Future<String?> f = () async {
+      try {
+        return await _resolve(serial);
+      } catch (e) {
+        // 失败也记下来: [fetch] 和 [fetchOrThrow] 两条路都要按冷却期退避。
+        _failures[serial] = (error: e, at: _now());
+        rethrow;
+      } finally {
+        _pending.remove(serial);
+      }
+    }();
     _pending[serial] = f;
     return f;
   }
@@ -117,6 +142,10 @@ class EzvizStreamCache {
     final e = _entries[serial];
     if (e != null && _now().difference(e.fetchedAt) < ttl) {
       return Future.value(e.url);
+    }
+    if (_coolingDown(serial)) {
+      final f = _failures[serial];
+      if (f != null) return Future.error(f.error);
     }
     return _flight(serial);
   }
@@ -142,6 +171,7 @@ class EzvizStreamCache {
       throw lastError!;
     });
     _entries[serial] = _Entry(url: url, fetchedAt: _now());
+    _failures.remove(serial);
     log?.call('[ezviz] $serial 取流地址已刷新 '
         '(${Uri.parse(url).scheme}, ${Uri.parse(url).host})');
     return url;

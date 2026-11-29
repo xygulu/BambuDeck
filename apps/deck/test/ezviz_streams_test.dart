@@ -105,7 +105,8 @@ void main() {
     expect(protocols, ['2', '4']);
   });
 
-  test('failure returns null, logs, and does not cache', () async {
+  test('failure returns null, logs, and cools down before retrying', () async {
+    var now = DateTime(2026, 11, 29);
     var calls = 0;
     final logs = <String>[];
     final cache = EzvizStreamCache(
@@ -114,13 +115,18 @@ void main() {
         return {'code': '60000', 'msg': 'device offline'};
       }),
       log: logs.add,
+      now: () => now,
     );
     expect(await cache.fetch('S1'), isNull);
-    expect(await cache.fetch('S1'), isNull); // no cache entry -> tries again
-    // 每次 fetch 都是 HLS(2) 失败退 FLV(4) 各打一次, 两轮共 4 次。
-    expect(calls, 4);
+    expect(calls, 2); // HLS(2) 失败退 FLV(4) 各打一次
+    // 冷却期内 (网页每次重连都来问一次) 不再打平台接口。
+    expect(await cache.fetch('S1'), isNull);
+    expect(calls, 2);
     expect(logs, isNotEmpty);
     expect(cache.cached('S1'), isNull);
+    now = now.add(const Duration(minutes: 1));
+    expect(await cache.fetch('S1'), isNull);
+    expect(calls, 4);
   });
 
   test('invalidate drops the entry; forced refetch is throttled', () async {
@@ -318,13 +324,17 @@ void main() {
     const playlist = '#EXTM3U\n#EXT-X-TARGETDURATION:4\n'
         '#EXTINF:4.000,\nhttps://jdxzv5.ys7.com:8102/ErrCode/9048_0.ts\n'
         '#EXT-X-ENDLIST\n';
+    var calls = 0;
     final cache = EzvizStreamCache(
-      session: sessionWith((uri, fields) async => {
-            'code': '200',
-            'data': [
-              {'url': 'https://gw/live.m3u8?sign=1'},
-            ],
-          }),
+      session: sessionWith((uri, fields) async {
+        calls++;
+        return {
+          'code': '200',
+          'data': [
+            {'url': 'https://gw/live.m3u8?sign=1'},
+          ],
+        };
+      }),
       playlistReader: (url) async => playlist,
     );
     // 换协议也一样, 不白打 FLV 的那次。
@@ -333,7 +343,13 @@ void main() {
     expect(err, isA<EzvizApiException>());
     expect((err as EzvizApiException).code, '9048');
     expect(err.message, contains('本地 RTSP'));
+    expect(calls, 1);
+    // 冷却期内: 网页重连再问也只回同一个原因, 不再打接口。
     expect(await cache.fetch('S1'), isNull);
+    final again = await cache.fetchOrThrow('S1').then<Object?>((v) => v,
+        onError: (Object e) => e);
+    expect((again as EzvizApiException).code, '9048');
+    expect(calls, 1);
   });
 
   test('fetchOrThrow shares the single-flight with fetch', () async {
