@@ -423,10 +423,10 @@ class _LiveDialogState extends ConsumerState<_LiveDialog> {
     _fetch();
   }
 
-  /// HLS/FLV only carry H.264; try FLV main, then HLS main, then HLS sub.
+  /// HLS 优先 (萤石 FLV 网关 2026-11-29 起对老设备回 404), 再 HLS 子流/FLV.
   Future<void> _fetch() async {
     final session = ref.read(ezvizSessionProvider);
-    const attempts = [(4, 1), (2, 1), (2, 2)];
+    const attempts = [(2, 1), (2, 2), (4, 1)];
     final errors = <String>[];
     for (final (protocol, quality) in attempts) {
       try {
