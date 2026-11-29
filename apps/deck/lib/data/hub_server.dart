@@ -861,6 +861,12 @@ class HubServer {
           await _handleAccountUpdate(req);
         case '/api/update':
           await _handleUpdate(req);
+        case '/api/ax':
+          // 辅助功能授权引导：POST = 弹系统授权框并打开设置页；
+          // GET = 只查状态。helper 的路径/状态原样回给网页端展示。
+          final r = await CloudPrintHelper.instance
+              .axGuide(prompt: req.method == 'POST');
+          await _json(req, HttpStatus.ok, r);
         default:
           final m = RegExp(r'^/stream/([^/]+)$').firstMatch(path);
           final am = RegExp(r'^/audio/([^/]+)$').firstMatch(path);

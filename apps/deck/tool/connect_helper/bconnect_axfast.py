@@ -60,6 +60,22 @@ _cf.CFArrayGetValueAtIndex.argtypes = [ctypes.c_void_p, ctypes.c_long]
 _cf.CFBooleanGetValue.restype = ctypes.c_bool
 _cf.CFBooleanGetValue.argtypes = [ctypes.c_void_p]
 
+
+class _DictCallBacks(ctypes.Structure):
+    _fields_ = [("version", ctypes.c_long), ("retain", ctypes.c_void_p),
+                ("release", ctypes.c_void_p), ("copyDescription", ctypes.c_void_p),
+                ("equal", ctypes.c_void_p), ("hash", ctypes.c_void_p)]
+
+
+_KEY_CB = _DictCallBacks.in_dll(_cf, "kCFTypeDictionaryKeyCallBacks")
+_VAL_CB = _DictCallBacks.in_dll(_cf, "kCFTypeDictionaryValueCallBacks")
+_cf.CFDictionaryCreate.restype = ctypes.c_void_p
+_cf.CFDictionaryCreate.argtypes = [
+    ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p),
+    ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p]
+_as.AXIsProcessTrustedWithOptions.restype = ctypes.c_bool
+_as.AXIsProcessTrustedWithOptions.argtypes = [ctypes.c_void_p]
+
 _as.AXIsProcessTrusted.restype = ctypes.c_bool
 _as.AXUIElementCreateApplication.restype = ctypes.c_void_p
 _as.AXUIElementCreateApplication.argtypes = [ctypes.c_int]
@@ -195,6 +211,40 @@ def available() -> bool:
         return bool(_as.AXIsProcessTrusted()) and _pid() > 0
     except Exception:  # noqa: BLE001
         return False
+
+
+def trusted() -> bool:
+    """本进程（python）是否已获「辅助功能」授权。不弹框、不要求 Connect 在跑。"""
+    try:
+        return bool(_as.AXIsProcessTrusted())
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def prompt_trust() -> bool:
+    """弹系统授权框，把本进程的 python 加进「辅助功能」列表（已授权则无框）。
+
+    返回调用当时的状态：第一次弹框通常还是 False —— 用户还要去设置里打开开关，
+    之后由调用方再查 trusted()。找不到 API 的旧系统上退回 trusted()。
+    """
+    try:
+        key = _cfstr("AXTrustedCheckOptionPrompt")
+        keys = (ctypes.c_void_p * 1)(key)
+        vals = (ctypes.c_void_p * 1)(_kCFBooleanTrue.value)
+        opts = _cf.CFDictionaryCreate(
+            None, keys, vals, 1,
+            ctypes.cast(ctypes.byref(_KEY_CB), ctypes.c_void_p),
+            ctypes.cast(ctypes.byref(_VAL_CB), ctypes.c_void_p))
+    except Exception:  # noqa: BLE001
+        return trusted()
+    try:
+        if not opts:
+            return trusted()
+        return bool(_as.AXIsProcessTrustedWithOptions(ctypes.c_void_p(opts)))
+    except Exception:  # noqa: BLE001
+        return trusted()
+    finally:
+        _cf.CFRelease(opts)
 
 
 def _app():

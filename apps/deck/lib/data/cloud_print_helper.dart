@@ -242,6 +242,24 @@ class CloudPrintHelper {
     }
   }
 
+  /// 辅助功能授权引导（2026-11-29）：[prompt] 时让 helper 弹系统授权框并
+  /// 打开「系统设置 → 隐私与安全性 → 辅助功能」，返回
+  /// `{ok, trusted, executable}`。授权对象是 helper 的 python，不是 App。
+  Future<Map<String, dynamic>> axGuide({bool prompt = true}) async {
+    final ep = await endpoint();
+    if (ep == null) {
+      return {'ok': false, 'error': '没有可用的打印服务'};
+    }
+    try {
+      return await _request(
+          ep, prompt ? 'POST' : 'GET', '/ax',
+          body: prompt ? const <String, dynamic>{} : null,
+          timeout: const Duration(seconds: 10));
+    } catch (e) {
+      return {'ok': false, 'error': '$e'};
+    }
+  }
+
   /// 把 3mf 交给 Bambu Connect 派单到云端。
   ///
   /// [file] 必须是本机绝对路径的 `.3mf` / `.gcode.3mf`。

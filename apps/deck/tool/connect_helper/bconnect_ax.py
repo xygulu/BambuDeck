@@ -32,6 +32,16 @@ except Exception:  # noqa: BLE001  （缺库/无 ctypes 时不影响老路径）
 def _fast_ok() -> bool:
     return _fast is not None and _fast.available()
 
+
+def trusted() -> bool:
+    """本进程有没有「辅助功能」授权（不看 Connect 在不在跑，供授权引导用）。"""
+    return _fast is not None and _fast.trusted()
+
+
+def prompt_trust() -> bool:
+    """弹系统授权框，把本进程的 python 加入「辅助功能」列表。"""
+    return _fast is not None and _fast.prompt_trust()
+
 # JXA：手动递归 walk UI elements，收集 AXButton 的信息
 _WALK_JS = r"""
 function run(argv) {

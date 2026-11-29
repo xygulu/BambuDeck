@@ -653,6 +653,11 @@ Future<void> runCloudControl(
     messenger.showSnackBar(SnackBar(
         content: Text('已向「${r.printer ?? profile.name}」发送$label'
             '${r.elapsed == null ? '' : '(${r.elapsed!.round()}s)'}')));
+  } else if (r.error != null && r.error!.contains('辅助功能')) {
+    if (context.mounted) {
+      await guideAxIfNeeded(
+          context, r.error, () => runCloudControl(context, profile, command));
+    }
   } else {
     messenger.showSnackBar(SnackBar(
         backgroundColor: DeckColors.error,
@@ -685,6 +690,48 @@ void confirmStopPrint(BuildContext context, PrinterProfile profile,
       ],
     ),
   );
+}
+
+/// 辅助功能没授权时别只弹错误：给「去授权 / 已授权，重试」的引导。
+/// 授权对象是 helper 的 python（不是 App 本身），helper 会回报真实路径。
+Future<void> guideAxIfNeeded(
+    BuildContext context, String? error, Future<void> Function() retry) async {
+  if (error == null || !error.contains('辅助功能')) return;
+  if (!context.mounted) return;
+  final messenger = ScaffoldMessenger.of(context);
+  final action = await showDialog<String>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      backgroundColor: DeckColors.surface,
+      title: const Text('需要辅助功能授权'),
+      content: const Text('换盘 / 暂停要操作 Bambu Connect 界面, 需要给运行 helper 的 '
+          'python 开「辅助功能」权限 —— 授权 App 本身没用。\n\n'
+          '点「去授权」会弹出系统授权框并打开设置页, 打开列表里该 python 的'
+          '开关后回来点「已授权, 重试」。'),
+      actions: [
+        TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('关闭')),
+        TextButton(
+            onPressed: () => Navigator.of(ctx).pop('go'),
+            child: const Text('去授权')),
+        FilledButton(
+            onPressed: () => Navigator.of(ctx).pop('retry'),
+            child: const Text('已授权, 重试')),
+      ],
+    ),
+  );
+  if (action == 'go') {
+    final r = await CloudPrintHelper.instance.axGuide();
+    final path = r['executable']?.toString();
+    messenger.showSnackBar(SnackBar(
+        content: Text(r['trusted'] == true
+            ? '已授权, 可以重试了'
+            : '已打开「辅助功能」, 打开列表里该 python 的开关后重试'
+                '${path == null ? '' : '\n$path'}')));
+  } else if (action == 'retry' && context.mounted) {
+    await retry();
+  }
 }
 
 /// 一键换盘 (2026-10-21 起统一走 Bambu Connect 打印服务): 把内置换盘模型交给
@@ -743,6 +790,11 @@ Future<void> confirmPlateSwap(
       messenger.showSnackBar(SnackBar(
           content: Text('已通过 Bambu Connect 派单'
               '${r.taskId == null ? '' : '(任务 ${r.taskId})'},打印机将开始换盘')));
+    } else if (r.error != null && r.error!.contains('辅助功能')) {
+      if (context.mounted) {
+        await guideAxIfNeeded(
+            context, r.error, () => confirmPlateSwap(context, profile));
+      }
     } else {
       messenger.showSnackBar(SnackBar(
           backgroundColor: DeckColors.error,

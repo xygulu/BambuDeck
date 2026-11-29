@@ -2330,6 +2330,51 @@ async function post(path, body) {
   return { r, j };
 }
 
+// 辅助功能未授权 → 引导授权（2026-11-29）。换盘/暂停要靠辅助功能操作
+// Bambu Connect，授权对象是「运行 helper 的 python」，不是 App 本身 ——
+// 很多人授权了 App 还是不通，所以这里把 helper 的真实 python 路径给出来。
+async function showAxGuide(retry) {
+  $('modal-title').textContent = '需要辅助功能授权';
+  $('modal-body').innerHTML = `
+    <p>一键换盘 / 暂停需要操作 Bambu Connect 的界面，要给运行 helper 的
+       <b>python</b> 开「辅助功能」权限 —— 授权 App 本身不起作用。</p>
+    <p id="ax-path" style="color:var(--text2);font-size:12px;word-break:break-all"></p>
+    <p style="font-size:13px">点「去授权」会弹出系统授权框并打开「系统设置 →
+       辅助功能」；在列表里打开该 python 的开关后，回来点「已授权，重试」。</p>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
+      <button class="btn" id="ax-open" type="button">去授权</button>
+      <button class="btn outline" id="ax-retry" type="button">已授权，重试</button>
+    </div>`;
+  $('modal').classList.add('show');
+  const status = async () => {
+    try {
+      const j = await (await fetch(api('/api/ax'))).json();
+      if (j.executable) {
+        $('ax-path').textContent = '当前 helper 的 python：' + j.executable;
+      }
+      return j;
+    } catch (_) { return {}; }
+  };
+  status();
+  $('ax-open').onclick = async () => {
+    $('ax-open').disabled = true;
+    try {
+      const { j } = await post('/api/ax', {});
+      toast(j.trusted ? '已授权，点「已授权，重试」继续'
+                      : '已打开「辅助功能」，打开列表里该 python 的开关后重试');
+    } finally { $('ax-open').disabled = false; }
+  };
+  $('ax-retry').onclick = async () => {
+    const j = await status();
+    if (j.trusted !== true) {
+      toast('还没生效：在 系统设置 → 隐私与安全性 → 辅助功能 里打开该 python 的开关', 'err');
+      return;
+    }
+    closeModal();
+    if (retry) retry();
+  };
+}
+
 async function sendAction(id, act) {
   const p = byId(id) || { name: id };
   const label = act === 'pause' ? '暂停' : act === 'resume' ? '恢复'
@@ -2349,6 +2394,9 @@ async function sendAction(id, act) {
     const { j } = await post(path, body);
     const secs = ((Date.now() - t0) / 1000).toFixed(1);
     if (j.ok) toast(`「${j.printer || p.name}」${label}成功 (${secs}s)`, 'ok');
+    else if (String(j.error || '').includes('辅助功能')) {
+      showAxGuide(() => sendAction(id, act));
+    }
     else toast(`${label}失败：${j.error || '未知错误'}`, 'err');
   } catch (e) {
     toast(`${label}请求失败：${e}`, 'err');

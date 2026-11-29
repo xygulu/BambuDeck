@@ -53,6 +53,34 @@ import bconnect_cloud as cloud  # noqa: E402
 import bconnect_drive as drive  # noqa: E402
 import bconnect_print as bp     # noqa: E402
 
+try:
+    import bconnect_ax as ax     # noqa: E402
+except Exception:  # noqa: BLE001  非 macOS / 缺库时授权引导直接报不可用
+    ax = None
+
+
+def _ax_trusted() -> bool:
+    try:
+        return bool(ax and ax.trusted())
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _ax_prompt() -> bool:
+    try:
+        return bool(ax and ax.prompt_trust())
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _ax_info(prompted: bool) -> dict:
+    return {
+        "ok": True,
+        "trusted": _ax_trusted(),
+        "executable": os.path.realpath(sys.executable),
+        "prompted": prompted,
+    }
+
 _INFO = os.path.expanduser("~/.bambudeck/helper.json")
 _LAN_CONF = os.path.expanduser("~/.bambudeck/printers.json")
 
@@ -490,6 +518,14 @@ class Handler(BaseHTTPRequestHandler):
                              "access_code": (c[:2] + "…" if c else None)})
             self._send(200, {"ok": True, "devices": devs})
             return
+        if self.path == "/ax":
+            # 辅助功能授权状态 + 本进程的真实 python 路径（授权对象是它，
+            # 不是 App 本身 —— 用户常授权错了对象，所以把路径回给前端展示）。
+            if not self._auth_ok():
+                self._send(401, {"ok": False, "error": "bad or missing X-Deck-Token"})
+                return
+            self._send(200, _ax_info(prompted=False))
+            return
         self._send(404, {"ok": False, "error": "not found"})
 
     def do_POST(self):
@@ -508,6 +544,17 @@ class Handler(BaseHTTPRequestHandler):
             self._send(401, {"ok": False, "error": "bad or missing X-Deck-Token"})
             return
         payload = self._body()
+
+        if self.path == "/ax":
+            prompted = _ax_prompt()
+            # 顺手把「系统设置 → 辅助功能」打开，用户一进来就能勾选。
+            try:
+                subprocess.Popen(["open", "x-apple.systempreferences:"
+                                  "com.apple.preference.security?Privacy_Accessibility"])
+            except Exception:  # noqa: BLE001
+                pass
+            self._send(200, _ax_info(prompted))
+            return
 
         if self.path == "/buttons":
             try:
