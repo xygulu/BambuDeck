@@ -34,18 +34,18 @@ void main() {
         client: EzvizCloudClient(postOverride: fakePost(post)),
       );
 
-  test('fetch resolves FLV main and caches within ttl', () async {
+  test('fetch resolves HLS main and caches within ttl', () async {
     final paths = <String>[];
     final cache = EzvizStreamCache(
       session: sessionWith((uri, fields) async {
         paths.add(uri.path);
         expect(fields['deviceSerial'], 'S1');
-        expect(fields['protocol'], '4');
+        expect(fields['protocol'], '2');
         return {
           'code': '200',
           'data': [
             {
-              'url': 'https://gw.flv/x?sign=1',
+              'url': 'https://gw/hls/x?sign=1',
               'ret': {'code': 0}
             },
           ],
@@ -53,7 +53,7 @@ void main() {
       }),
     );
     final url = await cache.fetch('S1');
-    expect(url, 'https://gw.flv/x?sign=1');
+    expect(url, 'https://gw/hls/x?sign=1');
     expect(paths, ['/api/lapp/v2/live/address/get']);
     expect(cache.cached('S1'), url);
     // Second fetch within ttl serves the cache - no extra API call.
@@ -85,24 +85,24 @@ void main() {
     expect(calls, 2);
   });
 
-  test('FLV failure falls back to HLS', () async {
+  test('HLS failure falls back to FLV', () async {
     final protocols = <String>[];
     final cache = EzvizStreamCache(
       session: sessionWith((uri, fields) async {
         protocols.add(fields['protocol']!);
-        if (fields['protocol'] == '4') {
+        if (fields['protocol'] == '2') {
           return {'code': '60000', 'msg': '获取直播地址失败'};
         }
         return {
           'code': '200',
           'data': [
-            {'url': 'https://gw/x.m3u8'},
+            {'url': 'https://gw/x.flv'},
           ],
         };
       }),
     );
-    expect(await cache.fetch('S1'), 'https://gw/x.m3u8');
-    expect(protocols, ['4', '2']);
+    expect(await cache.fetch('S1'), 'https://gw/x.flv');
+    expect(protocols, ['2', '4']);
   });
 
   test('failure returns null, logs, and does not cache', () async {
@@ -117,7 +117,7 @@ void main() {
     );
     expect(await cache.fetch('S1'), isNull);
     expect(await cache.fetch('S1'), isNull); // no cache entry -> tries again
-    // 每次 fetch 都是 FLV(4) 失败退 HLS(2) 各打一次, 两轮共 4 次。
+    // 每次 fetch 都是 HLS(2) 失败退 FLV(4) 各打一次, 两轮共 4 次。
     expect(calls, 4);
     expect(logs, isNotEmpty);
     expect(cache.cached('S1'), isNull);
@@ -281,7 +281,7 @@ void main() {
     expect(calls, 1);
   });
 
-  test('连续断流后优先 HLS; HLS 打不通回落 FLV 即恢复 FLV 优先', () async {
+  test('每次解析都 HLS 优先; HLS 打不通回落 FLV', () async {
     final protocols = <String>[];
     var hlsFails = false;
     final cache = EzvizStreamCache(
@@ -297,30 +297,43 @@ void main() {
         };
       }),
     );
-    expect(await cache.fetch('S1'), 'https://gw/p4.m3u8');
-    expect(protocols, ['4']); // 默认 FLV
+    expect(await cache.fetch('S1'), 'https://gw/p2.m3u8');
+    expect(protocols, ['2']); // 默认 HLS
 
-    cache
-      ..invalidate('S1')
-      ..invalidate('S1');
+    // 断流重取 (以前按断流次数在 FLV/HLS 间来回切, 一翻就回不来): 仍然 HLS 优先。
+    cache.invalidate('S1');
     protocols.clear();
     expect(await cache.fetch('S1'), 'https://gw/p2.m3u8');
-    expect(protocols, ['2']); // 断两次后改走 HLS
+    expect(protocols, ['2']);
 
-    // HLS 打不通时回落 FLV, FLV 成功即清零计数。
+    // HLS 地址接口失败时回落 FLV。
     hlsFails = true;
-    cache
-      ..invalidate('S1')
-      ..invalidate('S1');
-    protocols.clear();
-    expect(await cache.fetch('S1'), 'https://gw/p4.m3u8');
-    expect(protocols, ['2', '4']);
-
-    // 只断一次 (<2) 就仍优先 FLV —— 证明上面的成功把计数清零了。
     cache.invalidate('S1');
     protocols.clear();
     expect(await cache.fetch('S1'), 'https://gw/p4.m3u8');
-    expect(protocols, ['4']);
+    expect(protocols, ['2', '4']);
+  });
+
+  test('9048 错误片当取流失败, 不把错误片交给播放器', () async {
+    const playlist = '#EXTM3U\n#EXT-X-TARGETDURATION:4\n'
+        '#EXTINF:4.000,\nhttps://jdxzv5.ys7.com:8102/ErrCode/9048_0.ts\n'
+        '#EXT-X-ENDLIST\n';
+    final cache = EzvizStreamCache(
+      session: sessionWith((uri, fields) async => {
+            'code': '200',
+            'data': [
+              {'url': 'https://gw/live.m3u8?sign=1'},
+            ],
+          }),
+      playlistReader: (url) async => playlist,
+    );
+    // 换协议也一样, 不白打 FLV 的那次。
+    final err = await cache.fetchOrThrow('S1').then<Object?>((v) => v,
+        onError: (Object e) => e);
+    expect(err, isA<EzvizApiException>());
+    expect((err as EzvizApiException).code, '9048');
+    expect(err.message, contains('本地 RTSP'));
+    expect(await cache.fetch('S1'), isNull);
   });
 
   test('fetchOrThrow shares the single-flight with fetch', () async {

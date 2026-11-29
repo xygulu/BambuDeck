@@ -1,3 +1,7 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
 import 'camera_profile.dart';
 import 'ezviz_cloud.dart';
 import 'ezviz_session.dart';
@@ -17,6 +21,7 @@ class EzvizStreamCache {
     this.ttl = const Duration(minutes: 4),
     this.expireSeconds = 300,
     this.log,
+    this.playlistReader,
     DateTime Function()? now,
   }) : _now = now ?? DateTime.now;
 
@@ -24,6 +29,9 @@ class EzvizStreamCache {
   final Duration ttl;
   final int expireSeconds;
   final void Function(String line)? log;
+
+  /// Test seam: reads the HLS playlist body; defaults to a real GET.
+  final Future<String?> Function(Uri url)? playlistReader;
   final DateTime Function() _now;
 
   final _entries = <String, _Entry>{};
@@ -39,6 +47,9 @@ class EzvizStreamCache {
   /// 同一个序列号两次自动关闭视频加密的最小间隔 - 平台侧真关掉之前不反复
   /// 打这个写接口; 萤石App 若过几天又打开开关, 超过这个间隔就会自愈。
   static const _encryptOffMinInterval = Duration(minutes: 10);
+
+  /// 一头撞在平台额度上的错误码: 换协议/重试都没用, 只能等额度恢复或换源。
+  static const _fatalCodes = {'60019', '9048', '9049'};
 
   /// The current address for [serial], or null when there is none or it
   /// has aged past [ttl] (the platform expires it shortly after; handing
@@ -122,8 +133,9 @@ class EzvizStreamCache {
         try {
           return await _live(token, serial, protocol: protocol);
         } on EzvizApiException catch (e) {
-          // 加密类错误换协议也一样, 直接把那条更可行动的抛出去。
-          if (e.code == '60019') rethrow;
+          // 平台侧的硬拒绝换协议也一样 (加密已开启 / 套餐额度已失效),
+          // 直接把那条更可行动的抛出去。
+          if (_fatalCodes.contains(e.code)) rethrow;
           lastError = e;
         }
       }
@@ -149,13 +161,13 @@ class EzvizStreamCache {
             expireSeconds: expireSeconds,
             supportH265: supportH265);
     try {
-      return await call();
+      return await _guard(await call());
     } on EzvizApiException catch (e) {
       // H.265 智能编码设备: 不带 supportH265=1 平台直接拒(「视频编码类型
       // 非 H264」)。media_kit 能解 H.265, 带参重试一次即可 (2026-11-03)。
       if (e.code != '60019') {
         if (e.message.contains('H264') || e.message.contains('H265')) {
-          return call(supportH265: 1);
+          return _guard(await call(supportH265: 1));
         }
         rethrow;
       }
@@ -174,7 +186,52 @@ class EzvizStreamCache {
             '视频加密已开启, 自动关闭失败(${off.message})'
                 '——请在萤石App该摄像头设置里关闭视频加密');
       }
-      return call();
+      return _guard(await call());
+    }
+  }
+
+  /// 地址接口对「其实取不到流」照样回 200: 套餐额度失效时媒体网关只在内容里
+  /// 塞一段 4 秒的 `ErrCode/9048_0.ts` 错误片 (2026-11-29 实测: 两台摄像头都
+  /// 只回这个, `/live/video/list` 并发为 0)。播放器会把它当正常流反复重连,
+  /// 一晚上白打几百次接口。取到地址顺手读一眼清单, 是错误卡就把原因抛出去。
+  Future<String> _guard(String url) async {
+    final u = Uri.tryParse(url);
+    if (u == null || !u.path.endsWith('.m3u8')) return url;
+    String? body;
+    try {
+      body = await (playlistReader ?? _httpGet)(u);
+    } catch (_) {
+      return url; // 探测本身失败不该连累播放
+    }
+    final code = body == null ? null : _errCodeOf(body);
+    if (code == null) return url;
+    throw EzvizApiException(code, _errText(code));
+  }
+
+  static String? _errCodeOf(String playlist) =>
+      RegExp(r'ErrCode/(\d+)').firstMatch(playlist)?.group(1);
+
+  static String _errText(String code) => switch (code) {
+        '9048' => '开放平台并发路数已用满或套餐额度失效'
+            '(免费套餐 120 天到期后取流就会被切断), 改用本地 RTSP 更稳',
+        '9049' => '开放平台带宽超限 (免费套餐 1 Mbps)',
+        _ => '平台拒绝取流 ($code)',
+      };
+
+  static Future<String?> _httpGet(Uri url) async {
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 8);
+    try {
+      final resp = await (await client.getUrl(url))
+          .close()
+          .timeout(const Duration(seconds: 8));
+      if (resp.statusCode != 200) return null;
+      return await resp
+          .transform(const Utf8Decoder(allowMalformed: true))
+          .join()
+          .timeout(const Duration(seconds: 8));
+    } finally {
+      client.close(force: true);
     }
   }
 }
