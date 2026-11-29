@@ -2330,49 +2330,86 @@ async function post(path, body) {
   return { r, j };
 }
 
-// 辅助功能未授权 → 引导授权（2026-11-29）。换盘/暂停要靠辅助功能操作
+// 辅助功能未授权 → 一步步引导授权（2026-11-29）。换盘/暂停要靠辅助功能操作
 // Bambu Connect，授权对象是「运行 helper 的 python」，不是 App 本身 ——
-// 很多人授权了 App 还是不通，所以这里把 helper 的真实 python 路径给出来。
+// 很多人授权了 App 还是不通，所以这里给出 helper 的真实 python 路径、
+// 三步操作和实时状态（每 2s 自查，勾完自动识别）。
 async function showAxGuide(retry) {
-  $('modal-title').textContent = '需要辅助功能授权';
+  $('modal-title').textContent = '完成辅助功能授权';
   $('modal-body').innerHTML = `
-    <p>一键换盘 / 暂停需要操作 Bambu Connect 的界面，要给运行 helper 的
-       <b>python</b> 开「辅助功能」权限 —— 授权 App 本身不起作用。</p>
-    <p id="ax-path" style="color:var(--text2);font-size:12px;word-break:break-all"></p>
-    <p style="font-size:13px">点「去授权」会弹出系统授权框并打开「系统设置 →
-       辅助功能」；在列表里打开该 python 的开关后，回来点「已授权，重试」。</p>
-    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
-      <button class="btn" id="ax-open" type="button">去授权</button>
-      <button class="btn outline" id="ax-retry" type="button">已授权，重试</button>
+    <p style="font-size:13px">换盘 / 暂停要靠辅助功能操作 Bambu Connect。
+       要授权的是 <b>运行 helper 的 python</b>，不是 App 本身：</p>
+    <p><code id="ax-path" style="font-size:11px;word-break:break-all"></code></p>
+    <ol style="padding-left:18px;font-size:13px;line-height:1.8">
+      <li>点「打开授权设置」——系统弹框问是否允许这个 python 时，点
+          <b>打开系统设置</b>。</li>
+      <li>在「隐私与安全性 → 辅助功能」找到 <b>python3.11</b> 打开开关
+          （有两个同名的就都打开）。</li>
+      <li>回来点「重新检测」；通过后会自动重试刚才的操作。</li>
+    </ol>
+    <p style="font-size:12px;color:var(--text2);line-height:1.7">
+      开关本来就是打开的还是不通？那条记录是旧的（python 被重新签名过）：
+      点列表里 <b>−</b> 删掉它，再点 <b>＋</b>，按 ⌘⇧G 粘贴上面的路径重新添加。</p>
+    <p id="ax-state" style="font-size:12px;color:var(--text2)">● 正在检测…</p>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
+      <button class="btn" id="ax-open" type="button">1. 打开授权设置</button>
+      <button class="btn outline" id="ax-check" type="button">3. 重新检测</button>
+      <button class="btn outline" id="ax-copy" type="button">复制 python 路径</button>
     </div>`;
   $('modal').classList.add('show');
-  const status = async () => {
+  let path = '';
+  const check = async () => {
     try {
       const j = await (await fetch(api('/api/ax'))).json();
       if (j.executable) {
-        $('ax-path').textContent = '当前 helper 的 python：' + j.executable;
+        path = j.executable;
+        $('ax-path').textContent = path;
       }
-      return j;
-    } catch (_) { return {}; }
+      const ok = j.trusted === true;
+      const st = $('ax-state');
+      if (st) {
+        st.textContent = ok ? '● 已授权，可以继续了' : '● 尚未授权';
+        st.style.color = ok ? '#4ade80' : 'var(--text2)';
+      }
+      return ok;
+    } catch (_) {
+      if ($('ax-state')) $('ax-state').textContent = '● 连不上 hub';
+      return false;
+    }
   };
-  status();
+  check();
+  $('ax-copy').onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(path);
+      toast('python 路径已复制');
+    } catch (_) { toast(path); }
+  };
   $('ax-open').onclick = async () => {
     $('ax-open').disabled = true;
-    try {
-      const { j } = await post('/api/ax', {});
-      toast(j.trusted ? '已授权，点「已授权，重试」继续'
-                      : '已打开「辅助功能」，打开列表里该 python 的开关后重试');
-    } finally { $('ax-open').disabled = false; }
+    try { await post('/api/ax', {}); } finally { $('ax-open').disabled = false; }
   };
-  $('ax-retry').onclick = async () => {
-    const j = await status();
-    if (j.trusted !== true) {
-      toast('还没生效：在 系统设置 → 隐私与安全性 → 辅助功能 里打开该 python 的开关', 'err');
+  $('ax-check').onclick = async () => {
+    if (!(await check())) {
+      toast('还是未授权：按提示删掉旧记录重新添加，再点检测', 'err');
       return;
     }
     closeModal();
     if (retry) retry();
   };
+  // 弹框开着时每 2s 自查一次：一通过就自动关框 + 继续刚才的操作，
+  // 用户只负责把开关拨开，不用回来点按钮（2026-11-29）。
+  let done = false;
+  const timer = setInterval(async () => {
+    if (!$('modal').classList.contains('show')) { clearInterval(timer); return; }
+    if (done) return;
+    if (await check()) {
+      done = true;
+      clearInterval(timer);
+      closeModal();
+      toast('辅助功能已授权，继续');
+      if (retry) retry();
+    }
+  }, 2000);
 }
 
 async function sendAction(id, act) {

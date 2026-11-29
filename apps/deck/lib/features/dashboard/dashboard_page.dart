@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:bambu_protocol/bambu_protocol.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -722,15 +724,104 @@ Future<void> guideAxIfNeeded(
     ),
   );
   if (action == 'go') {
+    // 一次点一下: 拉系统授权框 + 打开设置页, 之后 App 自己每 1.5s 检测,
+    // 用户把开关拨开就自动继续, 不用再回来点重试 (2026-11-29)。
     final r = await CloudPrintHelper.instance.axGuide();
-    final path = r['executable']?.toString();
-    messenger.showSnackBar(SnackBar(
-        content: Text(r['trusted'] == true
-            ? '已授权, 可以重试了'
-            : '已打开「辅助功能」, 打开列表里该 python 的开关后重试'
-                '${path == null ? '' : '\n$path'}')));
+    final path = r['executable']?.toString() ?? '';
+    if (r['trusted'] == true) {
+      messenger.showSnackBar(const SnackBar(content: Text('已授权, 正在重试')));
+      if (context.mounted) await retry();
+      return;
+    }
+    if (!context.mounted) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => _AxWaitDialog(path: path),
+    );
+    if (ok == true && context.mounted) await retry();
   } else if (action == 'retry' && context.mounted) {
+    final r = await CloudPrintHelper.instance.axGuide(prompt: false);
+    if (r['ok'] == true && r['trusted'] != true) {
+      messenger.showSnackBar(const SnackBar(
+          content: Text('还是未授权: 开关本来就开着的, 那条是旧记录 —— '
+              '列表里点 − 删掉它, 再点 ＋ 重新添加, 然后重试')));
+      return;
+    }
     await retry();
+  }
+}
+
+/// 等用户拨开「辅助功能」开关：自己轮询, 一通就关掉并重试。
+class _AxWaitDialog extends StatefulWidget {
+  const _AxWaitDialog({required this.path});
+  final String path;
+
+  @override
+  State<_AxWaitDialog> createState() => _AxWaitDialogState();
+}
+
+class _AxWaitDialogState extends State<_AxWaitDialog> {
+  Timer? _timer;
+  int _ticks = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _timer = Timer.periodic(const Duration(milliseconds: 1500), (_) async {
+      final r = await CloudPrintHelper.instance.axGuide(prompt: false);
+      if (!mounted) return;
+      if (r['trusted'] == true) {
+        _timer?.cancel();
+        Navigator.of(context).pop(true);
+        return;
+      }
+      setState(() => _ticks++);
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    return AlertDialog(
+      backgroundColor: DeckColors.surface,
+      title: const Text('等待辅助功能授权'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text('「辅助功能」已打开, 把列表里 python3.11 的开关拨开, '
+              '这里会自动继续 —— 不用回来点任何按钮。'),
+          if (widget.path.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            SelectableText(widget.path, style: text.bodySmall),
+          ],
+          const SizedBox(height: 12),
+          const Text('● 尚未授权, 正在检测…',
+              style: TextStyle(color: DeckColors.textSecondary)),
+          // 旧的授权记录(签名变过)会让开关"本来就开着"也不生效,
+          // 10 秒还没通就把这条排查写出来。
+          if (_ticks > 6) ...[
+            const SizedBox(height: 10),
+            Text('开关本来就开着, 还是一直不通? 这条是旧记录: '
+                '在列表里点 − 删掉它, 再点 ＋ 重新添加上面的 python。',
+                style: text.bodySmall),
+          ],
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(false),
+          child: const Text('关闭'),
+        ),
+      ],
+    );
   }
 }
 
