@@ -58,6 +58,8 @@ class AppSettings {
     this.hubToken = '',
     this.helperUrl = '',
     this.helperToken = '',
+    this.relayBase = '',
+    this.relayToken = '',
     this.printerSortMode = ListSortMode.manual,
     this.cameraSortMode = ListSortMode.manual,
   });
@@ -119,6 +121,13 @@ class AppSettings {
   final String helperUrl;
   final String helperToken;
 
+  /// 外网中转 (hub relay 2026-12-04): hub 服务的地址与令牌。打印机不在
+  /// 同一局域网时, LAN 直连判死会自动借道这里读写状态/命令/画面。
+  /// [relayBase] 形如 `https://bambu.miller.ink`, [relayToken] 是 hub 的
+  /// 访问令牌 (设置页粘贴完整分享地址会自动拆开存)。两个都留空 = 关闭。
+  final String relayBase;
+  final String relayToken;
+
   /// 打印机列表 / 摄像头墙的排序方式 (2026-10-27)。
   final ListSortMode printerSortMode;
   final ListSortMode cameraSortMode;
@@ -146,6 +155,8 @@ class AppSettings {
     String? hubToken,
     String? helperUrl,
     String? helperToken,
+    String? relayBase,
+    String? relayToken,
     ListSortMode? printerSortMode,
     ListSortMode? cameraSortMode,
   }) =>
@@ -175,6 +186,8 @@ class AppSettings {
         hubToken: hubToken ?? this.hubToken,
         helperUrl: helperUrl ?? this.helperUrl,
         helperToken: helperToken ?? this.helperToken,
+        relayBase: relayBase ?? this.relayBase,
+        relayToken: relayToken ?? this.relayToken,
         printerSortMode: printerSortMode ?? this.printerSortMode,
         cameraSortMode: cameraSortMode ?? this.cameraSortMode,
       );
@@ -202,6 +215,8 @@ class AppSettings {
         'hubToken': hubToken,
         'helperUrl': helperUrl,
         'helperToken': helperToken,
+        'relayBase': relayBase,
+        'relayToken': relayToken,
         'printerSortMode': printerSortMode.name,
         'cameraSortMode': cameraSortMode.name,
       };
@@ -233,6 +248,8 @@ class AppSettings {
         hubToken: j['hubToken'] as String? ?? '',
         helperUrl: j['helperUrl'] as String? ?? '',
         helperToken: j['helperToken'] as String? ?? '',
+        relayBase: j['relayBase'] as String? ?? '',
+        relayToken: j['relayToken'] as String? ?? '',
         printerSortMode: ListSortMode.values.firstWhere(
             (m) => m.name == j['printerSortMode'],
             orElse: () => ListSortMode.manual),

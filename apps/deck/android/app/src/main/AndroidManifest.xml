@@ -8,7 +8,8 @@
     <application
         android:label="deck"
         android:name="${applicationName}"
-        android:icon="@mipmap/ic_launcher">
+        android:icon="@mipmap/ic_launcher"
+        android:usesCleartextTraffic="true">
         <!-- 自更新: 把缓存里的 APK 以 content:// 交给系统安装器
              (Android 7+ 不允许 file:// 跨进程传)。 -->
         <provider

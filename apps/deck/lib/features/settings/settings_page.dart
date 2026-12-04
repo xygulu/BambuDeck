@@ -12,6 +12,7 @@ import '../../data/app_settings.dart';
 import '../../data/camera_providers.dart';
 import '../../data/cloud_print_helper.dart';
 import '../../data/hcnetsdk.dart' show detectLocalIpv4;
+import '../../data/hub_relay.dart';
 import '../../data/hub_server.dart';
 import '../../data/hub_service_control.dart';
 import '../../data/log_buffer.dart';
@@ -47,6 +48,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   late final _helperToken = TextEditingController();
   late final _hubPort = TextEditingController();
   late final _hubToken = TextEditingController();
+  late final _relayUrl = TextEditingController();
   bool _ctrlsInit = false;
 
   void _initCtrls(AppSettings s) {
@@ -61,6 +63,11 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     _helperToken.text = s.helperToken;
     _hubPort.text = '${s.hubPort}';
     _hubToken.text = s.hubToken;
+    _relayUrl.text = s.relayBase.isEmpty
+        ? ''
+        : (s.relayToken.isEmpty
+            ? s.relayBase
+            : '${s.relayBase}/?token=${s.relayToken}');
     _ctrlsInit = true;
   }
 
@@ -180,6 +187,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     _helperToken.dispose();
     _hubPort.dispose();
     _hubToken.dispose();
+    _relayUrl.dispose();
     super.dispose();
   }
 
@@ -227,6 +235,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
         ),
         _visionSection(context, ref, settings, notifier),
         _hubSection(context, ref, settings, notifier),
+        _relaySection(context, ref, settings, notifier),
         _serviceSection(context, ref, settings, notifier),
         const SizedBox(height: 18),
         _sectionLabel('运行日志'),
@@ -728,6 +737,92 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
           ]),
         ),
       ],
+    ]);
+  }
+
+  /// 外网中转 (hub relay 2026-12-04): 配置 hub 地址后, 打印机不在同一
+  /// 局域网时 App 自动借道 hub 读写状态/命令/画面, 回到家自动切回直连。
+  /// 地址就是网页端那串分享链接(内含令牌), 粘贴一次即可。
+  Widget _relaySection(BuildContext context, WidgetRef ref,
+      AppSettings settings, AppSettingsNotifier notifier) {
+    Future<void> save(AppSettings s) => notifier.set(s);
+
+    Future<void> apply(String raw) async {
+      final t = raw.trim();
+      if (t.isEmpty) {
+        if (settings.relayBase.isEmpty) return;
+        await save(settings.copyWith(relayBase: '', relayToken: ''));
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content: Text('外网中转已关闭')));
+        }
+        return;
+      }
+      final ep = HubRelayEndpoint.parse(t);
+      if (ep == null) {
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+              content: Text('地址无效: 需 http(s):// 开头的完整分享链接')));
+        }
+        return;
+      }
+      await save(settings.copyWith(relayBase: ep.base, relayToken: ep.token));
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text(ep.token.isEmpty
+                ? '已保存(注意: 地址里没带令牌, 请求会被拒绝)'
+                : '外网中转已保存: ${ep.base}')));
+      }
+    }
+
+    final configured = settings.relayBase.isNotEmpty;
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      const SizedBox(height: 18),
+      _sectionLabel('外网中转'),
+      TextField(
+        controller: _relayUrl,
+        decoration: InputDecoration(
+          labelText: 'hub 地址 (分享链接)',
+          helperText: '粘贴网页访问的完整链接(http(s)://…/?token=…)。'
+              '打印机不在家/局域网时自动经这里中转, 回到局域网自动切回直连;'
+              '清空即关闭',
+          helperMaxLines: 3,
+          suffixIcon: Row(mainAxisSize: MainAxisSize.min, children: [
+            IconButton(
+              tooltip: '测试连接',
+              icon: const Icon(Icons.network_check, size: 20),
+              onPressed: () async {
+                final ep = HubRelayEndpoint.parse(_relayUrl.text);
+                if (ep == null) {
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('地址无效')));
+                  }
+                  return;
+                }
+                final ok = await ep.isAlive();
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                      content: Text(ok ? 'hub 可达, 中转可用' : 'hub 不可达')));
+                }
+              },
+            ),
+            IconButton(
+              tooltip: '保存',
+              icon: const Icon(Icons.check, size: 20),
+              onPressed: () => apply(_relayUrl.text),
+            ),
+          ]),
+        ),
+        onSubmitted: apply,
+      ),
+      if (configured)
+        Padding(
+          padding: const EdgeInsets.only(left: 16, top: 4),
+          child: Text('当前: ${settings.relayBase}',
+              style:
+                  const TextStyle(fontSize: 11, color: DeckColors.textSecondary)),
+        ),
     ]);
   }
 

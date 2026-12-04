@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import '../core/theme.dart';
 import '../data/bambu_mjpeg_hub.dart';
+import '../data/hub_mjpeg_feed.dart';
 import '../data/log_buffer.dart';
 
 /// Live view for the A1/P1-family built-in camera: MJPEG frames pushed
@@ -13,6 +14,9 @@ import '../data/log_buffer.dart';
 ///
 /// 帧从 [BambuMjpegHub] 拿, 不是自己开连接: 打印机那边只认一个客户端,
 /// App 和网页各开一条会互相踢 (见 [BambuMjpegHub] 的说明)。
+///
+/// 中转模式([streamUrl] 非空)则不碰打印机: 帧来自 hub 的
+/// `/stream/<cameraId>` multipart MJPEG, 外网也能看。
 class MjpegTile extends StatefulWidget {
   const MjpegTile({
     super.key,
@@ -21,6 +25,7 @@ class MjpegTile extends StatefulWidget {
     required this.username,
     required this.password,
     this.label,
+    this.streamUrl,
   });
 
   final String host;
@@ -29,12 +34,16 @@ class MjpegTile extends StatefulWidget {
   final String password;
   final String? label;
 
+  /// 非空时走 hub 中转码流(完整 URL, 已带 token), host/port 无效。
+  final String? streamUrl;
+
   @override
   State<MjpegTile> createState() => _MjpegTileState();
 }
 
 class _MjpegTileState extends State<MjpegTile> {
   SharedBambuMjpeg? _shared;
+  HubMjpegFeed? _feed;
   StreamSubscription<Uint8List>? _sub;
   StreamSubscription<String>? _errSub;
   Uint8List? _jpeg;
@@ -51,23 +60,43 @@ class _MjpegTileState extends State<MjpegTile> {
     _errSub = null;
     _shared?.release();
     _shared = null;
+    _feed?.dispose();
+    _feed = null;
   }
 
   void _open() {
     _close();
-    final shared = BambuMjpegHub.instance.acquire(
-        widget.host, widget.port, widget.username, widget.password);
-    _shared = shared;
-    _jpeg = shared.latest ?? _jpeg;
+    Stream<Uint8List> frames;
+    Stream<String> errors;
+    Uint8List? latest;
+    String? initialError;
+    final relay = widget.streamUrl;
+    if (relay != null && relay.isNotEmpty) {
+      final feed = HubMjpegFeed(relay)..start();
+      _feed = feed;
+      frames = feed.frames;
+      errors = feed.errors;
+      latest = null;
+      initialError = null;
+    } else {
+      final shared = BambuMjpegHub.instance.acquire(
+          widget.host, widget.port, widget.username, widget.password);
+      _shared = shared;
+      frames = shared.frames;
+      errors = shared.errors;
+      latest = shared.latest;
+      initialError = shared.error;
+    }
+    _jpeg = latest ?? _jpeg;
     _reconnecting = false;
-    _error = _jpeg == null ? shared.error : null;
-    _sub = shared.frames.listen(_onFrame);
-    _errSub = shared.errors.listen((msg) {
+    _error = _jpeg == null ? initialError : null;
+    _sub = frames.listen(_onFrame);
+    _errSub = errors.listen((msg) {
       // 连接层自己会重试; 画面出来过就只在角上标「重连中」。
       LogBuffer.instance.add('[${widget.label ?? "摄像头"}] MJPEG: $msg');
       if (!mounted) return;
       setState(() {
-        if (shared.latest == null) {
+        if (_jpeg == null) {
           _error = msg;
         } else {
           _reconnecting = true;
@@ -101,7 +130,8 @@ class _MjpegTileState extends State<MjpegTile> {
     if (old.host != widget.host ||
         old.port != widget.port ||
         old.username != widget.username ||
-        old.password != widget.password) {
+        old.password != widget.password ||
+        old.streamUrl != widget.streamUrl) {
       _open();
     }
   }

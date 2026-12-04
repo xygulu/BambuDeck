@@ -30,6 +30,12 @@
 	<true/>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>BambuDeck 需要访问局域网内的打印机和摄像头。</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<!-- 外网中转的局域网 hub 地址是明文 http://ip:8787 (外网地址始终 https) -->
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

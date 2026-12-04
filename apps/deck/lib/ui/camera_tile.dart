@@ -171,9 +171,10 @@ class _CameraTileState extends ConsumerState<CameraTile> {
     // name the exact URL that failed.
     LogBuffer.instance.add('[${widget.label}] 打开视频源: '
         '${_maskCredentials(url)}');
-    // bmjpeg:// is served by MjpegTile in build() - no mpv player here.
-    // Handing the scheme to media_kit would just spew playlist errors.
-    if (url.startsWith('bmjpeg://')) {
+    // bmjpeg:// 与 hubmjpeg:// are served by MjpegTile in build() - no mpv
+    // player here. Handing the schemes to media_kit would just spew
+    // playlist errors.
+    if (url.startsWith('bmjpeg://') || url.startsWith('hubmjpeg://')) {
       await _teardown();
       if (mounted) setState(() => _error = null);
       return;
@@ -319,6 +320,21 @@ class _CameraTileState extends ConsumerState<CameraTile> {
 
   @override
   Widget build(BuildContext context) {
+    // hub 中转码流: 地址是完整的 /stream/<id>?token= URL(URL 编码后内嵌)。
+    if (widget.streamUrl.startsWith('hubmjpeg://')) {
+      final inner =
+          Uri.decodeComponent(widget.streamUrl.substring('hubmjpeg://'.length));
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(14),
+        child: _box(_orient(_frameBoundary(MjpegTile(
+          host: '',
+          username: '',
+          password: '',
+          streamUrl: inner,
+          label: widget.showLabel ? widget.label : null,
+        )))),
+      );
+    }
     if (widget.streamUrl.startsWith('bmjpeg://')) {
       final parsed = parseBambuMjpegUrl(widget.streamUrl);
       if (parsed != null) {

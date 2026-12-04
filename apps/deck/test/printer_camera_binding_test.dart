@@ -7,6 +7,7 @@ import 'package:deck/data/camera_providers.dart';
 import 'package:deck/data/ezviz_cloud.dart';
 import 'package:deck/data/ezviz_session.dart';
 import 'package:deck/data/ezviz_streams.dart';
+import 'package:deck/data/printer_link.dart';
 import 'package:deck/data/printer_profile.dart';
 import 'package:deck/data/providers.dart';
 import 'package:deck/data/settings_providers.dart';
@@ -96,7 +97,59 @@ List<Override> _overrides(_Cameras cameras) => [
       storeProvider.overrideWithValue(_Printers([_printer()])),
       settingsStoreProvider.overrideWithValue(_Settings()),
       ezvizStreamsProvider.overrideWithValue(_fakeCache()),
+      // buildCameraSpecs 现在 watch connectionProvider → build 里会建真链路
+      // (MQTT keepalive 的 20s 定时器会让 widget test 死在 pending-timer
+      // 断言上)。这里换成永远空转的假链路。
+      printerLinkFactoryProvider.overrideWithValue((_) => _IdleLink()),
     ];
+
+/// 永不连接、不发事件的假链路 (纯为了满足 build 的建链)。
+class _IdleLink implements PrinterLink {
+  @override
+  Stream<BambuState> get states => const Stream<BambuState>.empty();
+
+  @override
+  Stream<BambuConnStatus> get status => const Stream<BambuConnStatus>.empty();
+
+  @override
+  Future<void> connect() async {}
+
+  @override
+  void dispose() {}
+
+  @override
+  Future<bool> pause() async => false;
+
+  @override
+  Future<bool> resume() async => false;
+
+  @override
+  Future<bool> stop() async => false;
+
+  @override
+  Future<bool> setSpeed(int level) async => false;
+
+  @override
+  Future<({bool sent, bool? accepted, String? reason})> setSpeedChecked(
+          int level) async =>
+      (sent: false, accepted: null, reason: null);
+
+  @override
+  Future<bool> setLight(bool on) async => false;
+
+  @override
+  Future<bool> refresh() async => false;
+
+  @override
+  Future<bool> printProjectFile({
+    required String url,
+    String param = 'Metadata/plate_1.gcode',
+    String md5 = '',
+    String name = 'BambuDeck',
+    ({int amsId, int slot})? ams,
+  }) async =>
+      false;
+}
 
 /// 只跑 [buildCameraSpecs], 不建播放器: widget test 里 media_kit 起不来,
 /// 画面块的可见性定时器也会拖住收尾。

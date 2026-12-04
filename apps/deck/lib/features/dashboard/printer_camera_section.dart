@@ -6,6 +6,7 @@ import '../../core/theme.dart';
 import '../../data/app_settings.dart';
 import '../../data/camera_profile.dart';
 import '../../data/camera_providers.dart';
+import '../../data/hub_relay.dart';
 import '../../data/printer_profile.dart';
 import '../../data/ptz_client.dart';
 import '../../data/providers.dart';
@@ -90,13 +91,23 @@ List<CameraTileSpec> buildCameraSpecs(WidgetRef ref, PrinterProfile profile) {
   final settings =
       ref.watch(appSettingsProvider).valueOrNull ?? const AppSettings();
   final cameras = ref.watch(camerasProvider).valueOrNull ?? const [];
+  // 外网中转: 机内/RTSP 画面不再直连打印机, 改走 hub 的 /stream 多路
+  // MJPEG (hubmjpeg:// 内嵌完整地址, CameraTile 分发给 MjpegTile)。
+  // 萤石云端摄像头本来就走云端, 不变。
+  final viaHub = ref.watch(
+      connectionProvider(profile.id).select((c) => c.viaHub));
+  final ep = viaHub ? relayEndpointOf(settings) : null;
+  String relayUrl(String cameraId) => ep == null
+      ? ''
+      : 'hubmjpeg://${Uri.encodeComponent(ep.api('/stream/$cameraId'))}';
   final specs = <CameraTileSpec>[];
   if (profile.builtinCamDefaultOn(settings.builtinCamDefault) &&
       profile.mode == PrinterMode.lan) {
+    final builtinId = 'bambu_${profile.serial.trim().isNotEmpty ? profile.serial.trim() : profile.id}';
     specs.add(CameraTileSpec(
       id: '${profile.id}-builtin',
       label: '机内摄像头',
-      url: builtinCameraUrl(profile),
+      url: ep != null ? relayUrl(builtinId) : builtinCameraUrl(profile),
     ));
   }
   for (final c in cameras) {
@@ -110,7 +121,9 @@ List<CameraTileSpec> buildCameraSpecs(WidgetRef ref, PrinterProfile profile) {
     specs.add(CameraTileSpec(
       id: c.id,
       label: c.name,
-      url: cloud ? '' : (c.resolveUrl(null) ?? ''),
+      url: cloud
+          ? ''
+          : (ep != null ? relayUrl(c.id) : (c.resolveUrl(null) ?? '')),
       cloudCamera: cloud ? c : null,
       onToggleQuality: cloud ? null : qualityToggler(ref, c),
       flipH: c.flipH,

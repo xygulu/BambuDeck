@@ -4,6 +4,7 @@ import 'package:bambu_protocol/bambu_protocol.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'cloud_api.dart';
+import 'hub_relay.dart';
 import 'hub_server.dart';
 import 'lan_printer_probe.dart'
     show
@@ -12,9 +13,11 @@ import 'lan_printer_probe.dart'
         lanPrinterAccepts,
         promotableLanIp;
 import 'log_buffer.dart';
+import 'dart:io' show Socket;
 import 'print_events.dart';
 import 'printer_link.dart';
 import 'printer_profile.dart';
+import 'settings_providers.dart';
 import 'vision_guard.dart';
 
 export 'printer_link.dart';
@@ -127,21 +130,27 @@ class PrinterConnection {
     this.status = BambuConnStatus.disconnected,
     this.state,
     this.lastError,
+    this.viaHub = false,
   });
 
   final BambuConnStatus status;
   final BambuState? state;
   final String? lastError;
 
+  /// 状态/命令/画面正借道 hub 中转 (打印机不在同一局域网, 外网自动切换)。
+  final bool viaHub;
+
   PrinterConnection copyWith({
     BambuConnStatus? status,
     BambuState? state,
     String? lastError,
+    bool? viaHub,
   }) =>
       PrinterConnection(
         status: status ?? this.status,
         state: state ?? this.state,
         lastError: lastError ?? this.lastError,
+        viaHub: viaHub ?? this.viaHub,
       );
 
   bool get live =>
@@ -154,6 +163,11 @@ class ConnectionNotifier extends FamilyNotifier<PrinterConnection, String> {
   PrinterLink? _link;
   StreamSubscription<BambuState>? _stateSub;
   StreamSubscription<BambuConnStatus>? _statusSub;
+
+  /// 外网中转 (hub relay): false = 局域网直连, true = 借道 hub。
+  bool _relay = false;
+  Timer? _relayEnter; // 直连判死后的延迟切换(一次性)
+  Timer? _directProbe; // 中转态下周期性试探直连恢复
 
   /// Last connection key we wired up; cosmetic edits (name / builtinCam /
   /// model) change the profile object identity and re-run [build], but only
@@ -179,6 +193,7 @@ class ConnectionNotifier extends FamilyNotifier<PrinterConnection, String> {
     // Profile gone (removed / still loading): idle.
     if (profile == null) {
       _teardown();
+      _cancelRelayTimers();
       _lastConnKey = null;
       _current = const PrinterConnection(status: BambuConnStatus.disconnected);
       return _current;
@@ -193,6 +208,9 @@ class ConnectionNotifier extends FamilyNotifier<PrinterConnection, String> {
       return _current;
     }
     _lastConnKey = profile.connectionKey;
+    // 连接要素变了(ip/访问码/模式): 回到直连起点, 中转交给判死流程重进。
+    _relay = false;
+    _cancelRelayTimers();
     _teardown();
     _connect(profile);
     _current = const PrinterConnection(status: BambuConnStatus.connecting);
@@ -200,11 +218,16 @@ class ConnectionNotifier extends FamilyNotifier<PrinterConnection, String> {
   }
 
   Future<void> _connect(PrinterProfile profile) async {
-    final link = ref.read(printerLinkFactoryProvider)(profile);
+    final ep = _relay ? _relayEndpoint : null;
+    if (ep == null) _relay = false;
+    final link = ep != null
+        ? HubRelayLink(ep, profile)
+        : ref.read(printerLinkFactoryProvider)(profile);
     _link = link;
     _statusSub = link.status.listen((s) {
-      _current = _current.copyWith(status: s);
+      _current = _current.copyWith(status: s, viaHub: _relay);
       state = _current;
+      _watchRelay(profile, s);
     });
     _stateSub = link.states.listen((s) {
       final prev = _current.state;
@@ -231,6 +254,86 @@ class ConnectionNotifier extends FamilyNotifier<PrinterConnection, String> {
     _statusSub = null;
     _link?.dispose();
     _link = null;
+  }
+
+  // -- 外网中转 (hub relay) ------------------------------------------------
+  //
+  // LAN 直连持续不连通(人在外网/打印机换 IP 未自愈)且 hub 可达时, 15 秒后
+  // 切 hub 中转: 状态、命令、机内画面全部走 hub 的 HTTP/WS。中转态每 60 秒
+  // 试探一次直连(8883 TCP), 通了自动切回。云模式打印机不参与 —— 它在外网
+  // 本来就能监控。
+
+  HubRelayEndpoint? get _relayEndpoint {
+    final s = ref.read(appSettingsProvider).valueOrNull;
+    return relayEndpointOf(s);
+  }
+
+  void _watchRelay(PrinterProfile profile, BambuConnStatus s) {
+    if (profile.mode != PrinterMode.lan) return;
+    if (_relay) {
+      // 中转连上了: 开始周期性试探直连恢复。
+      if (s == BambuConnStatus.connected) _scheduleDirectProbe(profile);
+      return;
+    }
+    if (s == BambuConnStatus.connected) {
+      _relayEnter?.cancel();
+      _relayEnter = null;
+      return;
+    }
+    // 还没连上(重试中/判死): 起一次 15s 延时, 期间连上了就取消。
+    if (_relayEnter == null && _relayEndpoint != null) {
+      _relayEnter = Timer(const Duration(seconds: 15), () {
+        _relayEnter = null;
+        unawaited(_enterRelayIfPossible(profile));
+      });
+    }
+  }
+
+  Future<void> _enterRelayIfPossible(PrinterProfile profile) async {
+    final ep = _relayEndpoint;
+    if (ep == null || _relay || _link is! MqttPrinterLink) return;
+    if (!await ep.isAlive()) return; // hub 也不可达: 留在直连, 失败会再触发
+    LogBuffer.instance.add('[中转] ${profile.name}: 直连不可达, 切 hub 中转');
+    _relay = true;
+    await _reconnect(profile);
+  }
+
+  void _scheduleDirectProbe(PrinterProfile profile) {
+    _directProbe ??= Timer.periodic(const Duration(seconds: 60), (_) {
+      unawaited(_probeDirectAndMaybeSwitch(profile));
+    });
+  }
+
+  Future<void> _probeDirectAndMaybeSwitch(PrinterProfile profile) async {
+    final ip = profile.ip.trim();
+    if (ip.isEmpty || !_relay) {
+      _directProbe?.cancel();
+      _directProbe = null;
+      return;
+    }
+    try {
+      final sock = await Socket.connect(ip, 8883,
+          timeout: const Duration(seconds: 3));
+      sock.destroy();
+    } catch (_) {
+      return; // 直连仍不通, 维持中转
+    }
+    LogBuffer.instance.add('[中转] ${profile.name}: 直连恢复, 切回局域网直连');
+    _cancelRelayTimers();
+    _relay = false;
+    await _reconnect(profile);
+  }
+
+  void _cancelRelayTimers() {
+    _relayEnter?.cancel();
+    _relayEnter = null;
+    _directProbe?.cancel();
+    _directProbe = null;
+  }
+
+  Future<void> _reconnect(PrinterProfile profile) async {
+    _teardown();
+    await _connect(profile);
   }
 
   /// 云模式打印机的状态帧自带局域网 IP(`net.info[].ip`)。用访问码做一次
